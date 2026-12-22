@@ -1,13 +1,24 @@
 # RitmoLink
 
-App Android que lê a esteira ou o sensor da bike ergométrica por Bluetooth e repassa os dados ao relógio Garmin.
+App Android que lê a velocidade da esteira por Bluetooth e a repassa ao relógio, para registrar ritmo e distância corretos em corridas indoor.
 
-| Modo | Lê do equipamento | O relógio vê |
-|---|---|---|
-| Esteira | FTMS, Treadmill Data | Foot pod (RSC) |
-| Bike | Sensor de velocidade (CSC) | Sensor de velocidade (CSC) |
+O app só pede e lê dados; nunca envia comandos à esteira. Requer Android 8 ou posterior.
 
-O app nunca envia comandos à esteira. Requer Android 8 ou posterior.
+## Compatibilidade
+
+| Esteira | Situação |
+|---|---|
+| FTMS (padrão Bluetooth para equipamentos) | Implementado conforme o padrão |
+| Com sensor de corrida RSC | Implementado conforme o padrão |
+| WalkingPad / KingSmith | Experimental |
+| FitShow (nome começa com `FS-`) | Experimental |
+
+| Relógio vê o celular como | Para |
+|---|---|
+| Foot pod (RSC) | Garmin e outros relógios que aceitam foot pod Bluetooth |
+| Esteira (FTMS) | Relógios e apps que se conectam a esteiras; experimental |
+
+Esteira não reconhecida? Conecte-a no app e use **Enviar diagnóstico da esteira**. O texto traz os serviços Bluetooth e os últimos pacotes, o que permite acrescentar suporte.
 
 ## Baixar o APK
 
@@ -19,19 +30,21 @@ Uma tag como `v0.1.0` também publica o APK em **Releases**.
 
 ## Usar
 
-1. Escolha esteira ou bike.
-2. Busque e conecte o equipamento.
-3. Compare a velocidade com o painel e calibre, se precisar.
-4. No relógio, adicione o sensor em **Sensores e acessórios**.
-   - Esteira: tipo Foot Pod, com Velocidade e Distância em **Sempre**.
-   - Bike: tipo Velocidade, com roda de **2105 mm**. A roda real da ergométrica é ajustada no app.
+1. Busque e conecte a esteira.
+2. Compare a velocidade com o painel e calibre, se precisar. A calibração é guardada por esteira.
+3. No relógio, adicione o celular como Foot Pod. No Garmin, deixe Velocidade e Distância em **Sempre**.
 
-A opção de dados simulados testa a ligação com o relógio sem o equipamento.
+A opção de dados simulados testa a ligação com o relógio sem a esteira.
 
 ## Limitações
 
-- A esteira não informa cadência; no modo esteira, ela é **estimada** pela velocidade.
+- Quando a esteira não informa passos, a cadência é **estimada** pela velocidade.
 - O sensor aparece no relógio com o nome Bluetooth do celular.
+- Esteiras sem Bluetooth, ou com protocolo fechado (como iFit), não funcionam.
+
+## Referências de protocolo
+
+Os formatos WalkingPad e FitShow foram implementados a partir da documentação em código de [ph4-walkingpad](https://github.com/ph4r05/ph4-walkingpad) e [qdomyos-zwift](https://github.com/cagnulein/qdomyos-zwift).
 
 ## Assinatura fixa (opcional)
 

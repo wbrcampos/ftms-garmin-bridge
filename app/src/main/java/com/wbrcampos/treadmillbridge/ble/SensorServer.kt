@@ -8,16 +8,17 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
-import com.wbrcampos.treadmillbridge.core.Csc
-import com.wbrcampos.treadmillbridge.core.Mode
+import com.wbrcampos.treadmillbridge.core.FtmsOut
 import com.wbrcampos.treadmillbridge.core.Rsc
 
-/** Faz o celular aparecer para o relógio como foot pod (RSC) ou sensor de bike (CSC). */
+/** Como o celular se apresenta ao relógio. */
+enum class Output { FOOT_POD, TREADMILL }
+
+/** Faz o celular aparecer para o relógio como foot pod (RSC) ou como esteira (FTMS). */
 @SuppressLint("MissingPermission")
 class SensorServer(
     private val context: Context,
-    mode: Mode,
-    withCrank: Boolean,
+    output: Output,
     private val listener: Listener,
 ) {
     interface Listener {
@@ -28,16 +29,16 @@ class SensorServer(
 
     private val handler = Handler(Looper.getMainLooper())
     private val manager = context.getSystemService(BluetoothManager::class.java)
-    private val run = mode == Mode.TREADMILL
-    private val serviceUuid = if (run) Uuids.RSC else Uuids.CSC
-    private val feature = if (run) Rsc.FEATURE else Csc.feature(withCrank)
+    private val pod = output == Output.FOOT_POD
+    private val serviceUuid = if (pod) Uuids.RSC else Uuids.FTMS
+    private val feature = if (pod) Rsc.FEATURE else FtmsOut.FEATURE
     private var server: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
     private var closed = false
     private val subscribers = LinkedHashMap<String, BluetoothDevice>()
 
     private val measurement = BluetoothGattCharacteristic(
-        if (run) Uuids.RSC_MEASUREMENT else Uuids.CSC_MEASUREMENT,
+        if (pod) Uuids.RSC_MEASUREMENT else Uuids.TREADMILL_DATA,
         BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0,
     ).apply {
         addDescriptor(
@@ -57,7 +58,7 @@ class SensorServer(
         server = s
         val service = BluetoothGattService(serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         service.addCharacteristic(measurement)
-        for (uuid in listOf(if (run) Uuids.RSC_FEATURE else Uuids.CSC_FEATURE, Uuids.SENSOR_LOCATION)) {
+        for (uuid in if (pod) listOf(Uuids.RSC_FEATURE, Uuids.SENSOR_LOCATION) else listOf(Uuids.FTMS_FEATURE)) {
             service.addCharacteristic(
                 BluetoothGattCharacteristic(
                     uuid, BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ,
@@ -96,7 +97,9 @@ class SensorServer(
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .setConnectable(true)
             .build()
-        val data = AdvertiseData.Builder().addServiceUuid(ParcelUuid(serviceUuid)).build()
+        val data = AdvertiseData.Builder().addServiceUuid(ParcelUuid(serviceUuid))
+            .apply { if (!pod) addServiceData(ParcelUuid(serviceUuid), FtmsOut.SERVICE_DATA) }
+            .build()
         val response = AdvertiseData.Builder().setIncludeDeviceName(includeName).build()
         named = includeName
         advertiser?.startAdvertising(settings, data, response, advCallback)
@@ -145,9 +148,9 @@ class SensorServer(
             device: BluetoothDevice, requestId: Int, offset: Int, c: BluetoothGattCharacteristic,
         ) {
             val value = when (c.uuid) {
-                Uuids.RSC_FEATURE, Uuids.CSC_FEATURE -> feature
-                // 2 = dentro do tênis; 12 = roda traseira
-                Uuids.SENSOR_LOCATION -> byteArrayOf(if (run) 2 else 12)
+                Uuids.RSC_FEATURE, Uuids.FTMS_FEATURE -> feature
+                // 2 = dentro do tênis
+                Uuids.SENSOR_LOCATION -> byteArrayOf(2)
                 else -> null
             }
             respond(device, requestId, offset, value)

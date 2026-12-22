@@ -3,15 +3,19 @@ package com.wbrcampos.treadmillbridge.ble
 import java.util.UUID
 
 object Uuids {
-    private fun u(short: String): UUID = UUID.fromString("0000$short-0000-1000-8000-00805f9b34fb")
-    val FTMS = u("1826")
-    val TREADMILL_DATA = u("2acd")
-    val CSC = u("1816")
-    val CSC_MEASUREMENT = u("2a5b")
-    val CSC_FEATURE = u("2a5c")
-    val RSC = u("1814")
-    val RSC_MEASUREMENT = u("2a53")
-    val RSC_FEATURE = u("2a54")
-    val SENSOR_LOCATION = u("2a5d")
-    val CCCD = u("2902")
+    private const val BASE = "-0000-1000-8000-00805f9b34fb"
+    fun of(short: String): UUID = UUID.fromString("0000$short$BASE")
+    /** Forma curta de 16 bits, ou o UUID completo quando não é padrão. */
+    fun short(uuid: UUID): String {
+        val s = uuid.toString()
+        return if (s.startsWith("0000") && s.endsWith(BASE)) s.substring(4, 8) else s
+    }
+    val FTMS = of("1826")
+    val TREADMILL_DATA = of("2acd")
+    val FTMS_FEATURE = of("2acc")
+    val RSC = of("1814")
+    val RSC_MEASUREMENT = of("2a53")
+    val RSC_FEATURE = of("2a54")
+    val SENSOR_LOCATION = of("2a5d")
+    val CCCD = of("2902")
 }

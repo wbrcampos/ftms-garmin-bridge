@@ -12,9 +12,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.ParcelUuid
 import android.os.SystemClock
 import com.wbrcampos.treadmillbridge.ble.EquipmentClient
+import com.wbrcampos.treadmillbridge.ble.Output
 import com.wbrcampos.treadmillbridge.ble.SensorServer
 import com.wbrcampos.treadmillbridge.ble.Uuids
 import com.wbrcampos.treadmillbridge.core.*
@@ -31,14 +31,15 @@ class BridgeApp : Application() {
     }
 }
 
-enum class Step { MODE, SCAN, VALIDATE, WATCH }
+enum class Step { SCAN, VALIDATE, WATCH }
 enum class Link { OFF, CONNECTING, WAITING, CONNECTED, LOST }
 
 data class Found(val device: BluetoothDevice, val name: String, val rssi: Int, val compatible: Boolean)
 
 data class BridgeState(
-    val step: Step = Step.MODE,
-    val mode: Mode = Mode.TREADMILL,
+    val step: Step = Step.SCAN,
+    val output: Output = Output.FOOT_POD,
+    val protocol: String = "",
     val scanning: Boolean = false,
     val found: List<Found> = emptyList(),
     val equipment: Link = Link.OFF,
@@ -53,13 +54,15 @@ data class BridgeState(
     val equipmentM: Int? = null,
     val inclinePct: Double? = null,
     val cadence: Double = 0.0,
+    val cadenceReal: Boolean = false,
     val factor: Double = 1.0,
     val autoCalibrate: Boolean = true,
-    val wheelMm: Int = 2105,
+    /** Texto técnico para acrescentar suporte a uma esteira nova. */
+    val diagnostics: String = "",
     val message: String? = null,
 )
 
-/** Coordena equipamento, cálculo e relógio. Tudo roda na thread principal. */
+/** Coordena esteira, cálculo e relógio. Tudo roda na thread principal. */
 @SuppressLint("MissingPermission", "StaticFieldLeak")
 object Bridge {
     private lateinit var app: Application
@@ -71,8 +74,11 @@ object Bridge {
     private var client: EquipmentClient? = null
     private var server: SensorServer? = null
     private var engine: BridgeEngine? = null
-    private var csc = CscReader()
-    private var serverHasCrank = false
+    private val stepRate = StepRate()
+    private var realCadence: Double? = null
+    private var cadenceMs = 0L
+    private val packets = ArrayDeque<String>()
+    private var servicesReport = ""
     private var lastPacketMs = 0L
     private var tickJob: Job? = null
     private var retryJob: Job? = null
@@ -90,34 +96,27 @@ object Bridge {
             override fun onReceive(c: Context, i: Intent) =
                 onBluetoothState(i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1))
         }, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
+        _state.value = initialState()
     }
 
     fun clearMessage() = _state.update { it.copy(message = null) }
     private fun message(text: String) = _state.update { it.copy(message = text) }
 
-    // ---------- 1. Modo ----------
+    private fun initialState() = BridgeState(
+        autoCalibrate = prefs.getBoolean("auto", true),
+        output = if (prefs.getBoolean("ftms_out", false)) Output.TREADMILL else Output.FOOT_POD,
+    )
 
-    fun chooseMode(mode: Mode) {
-        stop()
-        _state.value = BridgeState(
-            step = Step.SCAN, mode = mode,
-            factor = prefs.getFloat("factor_$mode", 1f).toDouble(),
-            autoCalibrate = mode == Mode.TREADMILL && prefs.getBoolean("auto", true),
-            wheelMm = prefs.getInt("wheel", 2105),
-        )
-    }
-
-    fun backToModes() = stop()
-
-    // ---------- 2. Busca ----------
+    // ---------- 1. Busca ----------
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(type: Int, result: ScanResult) {
-            val wanted = ParcelUuid(if (state.value.mode == Mode.TREADMILL) Uuids.FTMS else Uuids.CSC)
             val record = result.scanRecord
-            val compatible = record?.serviceUuids?.contains(wanted) == true ||
-                record?.serviceData?.containsKey(wanted) == true
+            val advertised = record?.serviceUuids.orEmpty() + record?.serviceData?.keys.orEmpty()
             val name = record?.deviceName ?: result.device.name
+            val compatible = advertised.any { Uuids.short(it.uuid) in Protocol.advertised } ||
+                name?.startsWith("FS-", ignoreCase = true) == true ||
+                name?.contains("walkingpad", ignoreCase = true) == true
             if (name == null && !compatible) return
             _state.update { s ->
                 val old = s.found.find { it.device.address == result.device.address }
@@ -138,7 +137,7 @@ object Bridge {
 
     fun startScan() {
         val scanner = adapter?.takeIf { it.isEnabled }?.bluetoothLeScanner
-            ?: return message("Ligue o Bluetooth para buscar o equipamento.")
+            ?: return message("Ligue o Bluetooth para buscar a esteira.")
         stopScan()
         _state.update { it.copy(scanning = true, found = emptyList(), message = null) }
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
@@ -154,7 +153,7 @@ object Bridge {
         }
     }
 
-    // ---------- 3. Equipamento ----------
+    // ---------- 2. Esteira ----------
 
     fun connect(found: Found) {
         stopScan()
@@ -163,22 +162,27 @@ object Bridge {
         openClient()
     }
 
-    /** Velocidade fictícia para testar a ligação com o relógio sem o equipamento. */
+    /** Velocidade fictícia para testar a ligação com o relógio sem a esteira. */
     fun simulate() {
         stopScan()
+        device = null
         begin("Simulação", simulated = true)
         _state.update { it.copy(equipment = Link.CONNECTED) }
     }
 
     private fun begin(name: String, simulated: Boolean) {
         val s = state.value
-        csc = CscReader()
+        resetCadence()
+        packets.clear()
+        servicesReport = ""
         lastPacketMs = 0
-        engine = BridgeEngine(s.mode, if (simulated) 1.0 else s.factor, s.autoCalibrate && !simulated)
+        // Cada esteira guarda a própria calibração.
+        val factor = device?.let { prefs.getFloat("factor_${it.address}", 1f).toDouble() } ?: 1.0
+        engine = BridgeEngine(factor, s.autoCalibrate && !simulated)
         _state.update {
             it.copy(
                 step = Step.VALIDATE, equipmentName = name, simulated = simulated,
-                equipment = Link.CONNECTING, message = null,
+                equipment = Link.CONNECTING, factor = factor, diagnostics = "", message = null,
             )
         }
         BridgeService.start(app)
@@ -188,48 +192,42 @@ object Bridge {
 
     private fun openClient() {
         val d = device ?: return
-        val run = state.value.mode == Mode.TREADMILL
         client?.close()
-        client = EquipmentClient(
-            app, d,
-            if (run) Uuids.FTMS else Uuids.CSC,
-            if (run) Uuids.TREADMILL_DATA else Uuids.CSC_MEASUREMENT,
-            equipmentListener,
-        ).also { it.connect() }
+        client = EquipmentClient(app, d, state.value.equipmentName, equipmentListener).also { it.connect() }
     }
 
     private val equipmentListener = object : EquipmentClient.Listener {
-        override fun onReady() {
-            Alerts.clearLost(app)
-            _state.update { it.copy(equipment = Link.CONNECTED) }
+        override fun onServices(report: String) {
+            servicesReport = report
+            updateDiagnostics()
         }
 
-        override fun onData(bytes: ByteArray) {
+        override fun onReady(protocol: Protocol) {
+            Alerts.clearLost(app)
+            _state.update { it.copy(equipment = Link.CONNECTED, protocol = protocol.label) }
+        }
+
+        override fun onData(protocol: Protocol, bytes: ByteArray) {
             val e = engine ?: return
             val t = now()
-            if (state.value.mode == Mode.TREADMILL) {
-                val data = Ftms.parse(bytes) ?: return
-                data.speedKmh?.let { e.onSpeed(it, t); lastPacketMs = t }
-                data.distanceM?.let { if (e.onEquipmentDistance(it)) saveFactor(e.factor) }
-                _state.update {
-                    it.copy(
-                        rawKmh = data.speedKmh ?: it.rawKmh,
-                        equipmentM = data.distanceM ?: it.equipmentM,
-                        inclinePct = data.inclinePct ?: it.inclinePct,
-                    )
-                }
-            } else {
-                if (!csc.update(bytes, t)) return
-                lastPacketMs = t
-                val kmh = csc.speedKmh(state.value.wheelMm)
-                e.onSpeed(kmh, t, csc.cadenceRpm)
-                _state.update { it.copy(rawKmh = kmh) }
+            packets.addLast(bytes.joinToString(" ") { "%02X".format(it) })
+            if (packets.size > 20) packets.removeFirst()
+            val data = protocol.parse(bytes) ?: return
+            data.speedKmh?.let { e.onSpeed(it, t); lastPacketMs = t }
+            data.distanceM?.let { if (e.onEquipmentDistance(it)) saveFactor(e.factor) }
+            (data.stepsPerMin ?: data.steps?.let { stepRate.update(it, t) })?.let { realCadence = it; cadenceMs = t }
+            _state.update {
+                it.copy(
+                    rawKmh = data.speedKmh ?: it.rawKmh,
+                    equipmentM = data.distanceM ?: it.equipmentM,
+                    inclinePct = data.inclinePct ?: it.inclinePct,
+                )
             }
         }
 
         override fun onLost() {
             engine?.onDisconnected()
-            csc = CscReader()
+            resetCadence()
             // Só alerta quando havia conexão de fato, não a cada nova tentativa.
             if (state.value.equipment == Link.CONNECTED) {
                 Alerts.lost(app, "Conexão com ${state.value.equipmentName} perdida", "Tentando reconectar…")
@@ -240,17 +238,33 @@ object Bridge {
         }
 
         override fun onUnsupported() {
-            val run = state.value.mode == Mode.TREADMILL
-            val mode = state.value.mode
-            chooseMode(mode)
-            message(
-                if (run) "Este aparelho não envia dados de esteira no padrão FTMS."
-                else "Este aparelho não é um sensor de velocidade no padrão CSC."
-            )
+            val report = state.value.diagnostics
+            stop()
+            _state.update {
+                it.copy(
+                    diagnostics = report,
+                    message = "O app ainda não conhece o protocolo deste aparelho. Se for uma esteira, envie o diagnóstico.",
+                )
+            }
         }
     }
 
-    // ---------- 4. Relógio ----------
+    private fun resetCadence() { stepRate.reset(); realCadence = null }
+
+    private fun updateDiagnostics() = _state.update {
+        it.copy(
+            diagnostics = "RitmoLink\nAparelho: ${it.equipmentName}\nProtocolo: ${it.protocol.ifEmpty { "nenhum" }}\n" +
+                "$servicesReport\nPacotes:\n${packets.joinToString("\n")}"
+        )
+    }
+
+    /** Atualiza e devolve o diagnóstico com os últimos pacotes. */
+    fun diagnosticsNow(): String {
+        if (engine != null) updateDiagnostics()
+        return state.value.diagnostics
+    }
+
+    // ---------- 3. Relógio ----------
 
     fun goTo(step: Step) = _state.update { it.copy(step = step) }
 
@@ -261,9 +275,16 @@ object Bridge {
 
     private fun openServer() {
         if (!bluetoothOn) return message("Ligue o Bluetooth para conectar o relógio.")
-        serverHasCrank = csc.hasCrank || state.value.simulated
         _state.update { it.copy(watch = Link.CONNECTING, message = null) }
-        server = SensorServer(app, state.value.mode, serverHasCrank, watchListener).also { it.start() }
+        server = SensorServer(app, state.value.output, watchListener).also { it.start() }
+    }
+
+    fun setOutput(output: Output) {
+        if (output == state.value.output) return
+        prefs.edit().putBoolean("ftms_out", output == Output.TREADMILL).apply()
+        server?.stop(); server = null
+        _state.update { it.copy(output = output, watch = Link.OFF) }
+        openServer()
     }
 
     private val watchListener = object : SensorServer.Listener {
@@ -291,23 +312,24 @@ object Bridge {
         val e = engine ?: return
         val t = now()
         if (state.value.simulated) {
-            val run = state.value.mode == Mode.TREADMILL
-            val kmh = if (run) 10.0 else 28.0
-            e.onSpeed(kmh, t, 85.0)
+            val kmh = 10.0
+            e.onSpeed(kmh, t)
             lastPacketMs = t
             _state.update { it.copy(rawKmh = kmh) }
         }
         e.tick(t)
-        val cadence = if (e.mode == Mode.TREADMILL) BridgeEngine.estimateSteps(e.outputMs * 3.6) else e.cadenceRpm
+        val real = realCadence?.takeIf { t - cadenceMs < BridgeEngine.STALE_MS && e.outputMs > 0 }
+        val cadence = real ?: BridgeEngine.estimateSteps(e.outputMs * 3.6)
         server?.send(
-            if (e.mode == Mode.TREADMILL) Rsc.encode(e.outputMs, cadence, e.outputM)
-            else Csc.encode(e.wheel, if (serverHasCrank) e.crank else null)
+            if (state.value.output == Output.FOOT_POD) Rsc.encode(e.outputMs, cadence, e.outputM)
+            else FtmsOut.encode(e.outputMs, e.outputM, state.value.inclinePct ?: 0.0)
         )
         val fresh = lastPacketMs > 0 && t - lastPacketMs < BridgeEngine.STALE_MS
         _state.update {
             it.copy(
                 receiving = fresh, rawKmh = if (fresh) it.rawKmh else 0.0,
-                outKmh = e.outputMs * 3.6, measuredM = e.measuredM, outputM = e.outputM, cadence = cadence,
+                outKmh = e.outputMs * 3.6, measuredM = e.measuredM, outputM = e.outputM,
+                cadence = cadence, cadenceReal = real != null,
             )
         }
     }
@@ -315,7 +337,7 @@ object Bridge {
     // ---------- Ajustes ----------
 
     private fun saveFactor(f: Double) {
-        prefs.edit().putFloat("factor_${state.value.mode}", f.toFloat()).apply()
+        device?.let { prefs.edit().putFloat("factor_${it.address}", f.toFloat()).apply() }
         _state.update { it.copy(factor = f) }
     }
 
@@ -336,7 +358,7 @@ object Bridge {
         val f = BridgeEngine.factorFor(panelM, e.measuredM)
             ?: return message("Percorra pelo menos 200 m e confira a distância digitada, em metros.")
         // O ajuste feito à mão prevalece sobre o automático.
-        if (e.mode == Mode.TREADMILL) setAutoCalibrate(false)
+        setAutoCalibrate(false)
         e.factor = f
         saveFactor(f)
         resetMeasured()
@@ -346,12 +368,6 @@ object Bridge {
     fun clearCalibration() {
         engine?.factor = 1.0
         saveFactor(1.0)
-    }
-
-    fun setWheel(mm: Int) {
-        if (mm !in 500..3000) return message("O tamanho da roda deve ficar entre 500 e 3000 mm.")
-        prefs.edit().putInt("wheel", mm).apply()
-        _state.update { it.copy(wheelMm = mm, message = "Roda ajustada para $mm mm") }
     }
 
     // ---------- Bluetooth e encerramento ----------
@@ -382,6 +398,6 @@ object Bridge {
         engine = null
         device = null
         if (::app.isInitialized) { Alerts.clearLost(app); BridgeService.stop(app) }
-        _state.value = BridgeState()
+        _state.value = initialState()
     }
 }

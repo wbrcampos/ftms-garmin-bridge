@@ -1,22 +1,19 @@
 package com.wbrcampos.treadmillbridge.core
 
-enum class Mode { TREADMILL, BIKE }
-
-/** Recebe a velocidade do equipamento e produz o que vai para o relógio, uma vez por segundo. */
-class BridgeEngine(val mode: Mode, var factor: Double, var autoCalibrate: Boolean) {
+/** Recebe a velocidade da esteira e produz o que vai para o relógio, uma vez por segundo. */
+class BridgeEngine(var factor: Double, var autoCalibrate: Boolean) {
     companion object {
-        /** Tamanho de roda que deve ser configurado no relógio (700x25c). */
-        const val WATCH_WHEEL_MM = 2105
         const val STALE_MS = 5_000L
         const val MIN_CALIBRATION_M = 200.0
         const val AUTO_CALIBRATION_M = 1_000.0
 
         fun factorFor(panelM: Double, measuredM: Double): Double? {
             if (measuredM < MIN_CALIBRATION_M) return null
-            return (panelM / measuredM).takeIf { it in 0.5..1.5 }
+            // O limite de 1,7 permite corrigir esteiras que informam milhas.
+            return (panelM / measuredM).takeIf { it in 0.5..1.7 }
         }
 
-        /** Estimativa: a esteira não informa cadência. Passos por minuto (dois pés). */
+        /** Estimativa para esteiras que não informam cadência. Passos por minuto (dois pés). */
         fun estimateSteps(kmh: Double): Double {
             if (kmh < 0.5) return 0.0
             val table = listOf(0.5 to 50.0, 3.0 to 95.0, 5.0 to 115.0, 7.0 to 150.0, 10.0 to 165.0, 14.0 to 178.0, 20.0 to 195.0)
@@ -36,8 +33,6 @@ class BridgeEngine(val mode: Mode, var factor: Double, var autoCalibrate: Boolea
     private var equipmentLastM = 0
     private var autoRawM = 0.0
 
-    var cadenceRpm = 0.0
-        private set
     /** Distância sem correção desde a última vez que a contagem foi zerada. */
     var measuredM = 0.0
         private set
@@ -46,12 +41,9 @@ class BridgeEngine(val mode: Mode, var factor: Double, var autoCalibrate: Boolea
         private set
     var outputMs = 0.0
         private set
-    val wheel = Rotor()
-    val crank = Rotor()
 
-    fun onSpeed(kmh: Double, nowMs: Long, cadence: Double = 0.0) {
-        speedKmh = kmh.coerceIn(0.0, 120.0)
-        cadenceRpm = cadence
+    fun onSpeed(kmh: Double, nowMs: Long) {
+        speedKmh = kmh.coerceIn(0.0, 40.0)
         lastDataMs = nowMs
     }
 
@@ -75,7 +67,6 @@ class BridgeEngine(val mode: Mode, var factor: Double, var autoCalibrate: Boolea
 
     fun onDisconnected() {
         speedKmh = 0.0
-        cadenceRpm = 0.0
         equipmentStartM = null
         autoRawM = 0.0
     }
@@ -85,13 +76,11 @@ class BridgeEngine(val mode: Mode, var factor: Double, var autoCalibrate: Boolea
     fun tick(nowMs: Long) {
         val dt = lastTickMs?.let { ((nowMs - it) / 1000.0).coerceIn(0.0, 5.0) } ?: 0.0
         lastTickMs = nowMs
-        if (nowMs - lastDataMs > STALE_MS) { speedKmh = 0.0; cadenceRpm = 0.0 }
+        if (nowMs - lastDataMs > STALE_MS) speedKmh = 0.0
         val rawMs = speedKmh / 3.6
         measuredM += rawMs * dt
         autoRawM += rawMs * dt
         outputMs = rawMs * factor
         outputM += outputMs * dt
-        wheel.advance(outputMs / (WATCH_WHEEL_MM / 1000.0), dt, nowMs)
-        crank.advance(cadenceRpm / 60, dt, nowMs)
     }
 }

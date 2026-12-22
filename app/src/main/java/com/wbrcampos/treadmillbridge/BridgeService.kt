@@ -30,7 +30,7 @@ class BridgeService : Service() {
         val notification = NotificationCompat.Builder(this, Alerts.RUNNING)
             .setSmallIcon(R.drawable.ic_bridge)
             .setContentTitle("Ponte ativa")
-            .setContentText("Enviando os dados do equipamento para o relógio")
+            .setContentText("Enviando os dados da esteira para o relógio")
             .setContentIntent(Alerts.openApp(this))
             .setOngoing(true)
             .addAction(0, "Encerrar", stop)
