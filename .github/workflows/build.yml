@@ -38,11 +38,11 @@ jobs:
         run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
 
       - name: Preparar APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk "treadmill-bridge-${{ github.run_number }}.apk"
+        run: cp app/build/outputs/apk/debug/app-debug.apk "ritmolink-${{ github.run_number }}.apk"
       - uses: actions/upload-artifact@v7
         with:
-          name: treadmill-bridge-${{ github.run_number }}
-          path: treadmill-bridge-*.apk
+          name: ritmolink-${{ github.run_number }}
+          path: ritmolink-*.apk
           if-no-files-found: error
 
   release:

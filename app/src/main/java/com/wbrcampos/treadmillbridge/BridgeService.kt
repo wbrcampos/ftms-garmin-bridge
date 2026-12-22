@@ -37,7 +37,7 @@ class BridgeService : Service() {
             .build()
         ServiceCompat.startForeground(this, 1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         wakeLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TreadmillBridge:bridge")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RitmoLink:bridge")
             .apply { acquire(6 * 60 * 60 * 1000L) }
     }
 

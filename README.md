@@ -1,4 +1,4 @@
-# Treadmill Bridge
+# RitmoLink
 
 App Android que lê a esteira ou o sensor da bike ergométrica por Bluetooth e repassa os dados ao relógio Garmin.
 
